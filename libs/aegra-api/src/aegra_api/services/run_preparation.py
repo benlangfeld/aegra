@@ -225,16 +225,9 @@ def _format_context_errors(graph_id: str, errors: list[dict[str, Any]]) -> str:
 
 
 def _validate_context_against_graph(context: dict[str, Any], graph_id: str) -> None:
-    """Reject a context the graph's declared context type cannot accept.
+    """422 a context that is not the ``T`` of the graph's ``ServerRuntime[T]``.
 
-    A factory annotated ``ServerRuntime[T]`` declares the shape of the context
-    its runs accept, so a context that is not a ``T`` asks for a run the graph
-    cannot perform. Rejecting here keeps that a request error rather than a
-    failed run: nothing is persisted or enqueued yet.
-
-    Graphs that declare no context type are unaffected — there is nothing to
-    validate against, and any context reaches them as a raw dict as before.
-    """
+    Runs before anything is persisted or enqueued, so it fails the request, not a run."""
     try:
         validate_context(context, graph_id)
     except ContextValidationError as exc:
