@@ -1,8 +1,13 @@
 """Unit tests for HTTP and store configuration loading"""
 
 import json
+from pathlib import Path
+from unittest.mock import patch
 
-from aegra_api.config import load_http_config, load_store_config
+import pytest
+
+from aegra_api.config import get_extensions, load_checkpointer_config, load_http_config, load_store_config
+from aegra_api.settings import settings
 
 
 def test_load_http_config_from_aegra_json(tmp_path, monkeypatch):
@@ -200,3 +205,139 @@ def test_load_store_config_from_langgraph_json(tmp_path, monkeypatch):
     assert config is not None
     assert config["index"]["dims"] == 768
     assert config["index"]["embed"] == "cohere:embed-english-v3.0"
+
+
+# ============================================================================
+# Checkpointer Config Tests
+# ============================================================================
+
+
+def test_load_checkpointer_config_with_ttl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test loading checkpointer config with a ttl block"""
+    monkeypatch.chdir(tmp_path)
+
+    config_file = tmp_path / "aegra.json"
+    config_file.write_text(
+        json.dumps(
+            {
+                "graphs": {"test": "./test.py:graph"},
+                "checkpointer": {"ttl": {"strategy": "delete", "default_ttl": 43200}},
+            }
+        )
+    )
+
+    config = load_checkpointer_config()
+
+    assert config is not None
+    assert config["ttl"]["strategy"] == "delete"
+    assert config["ttl"]["default_ttl"] == 43200
+
+
+def test_load_checkpointer_config_no_section(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test loading when config exists but has no checkpointer section"""
+    monkeypatch.chdir(tmp_path)
+
+    config_file = tmp_path / "aegra.json"
+    config_file.write_text(json.dumps({"graphs": {"test": "./test.py:graph"}}))
+
+    config = load_checkpointer_config()
+
+    assert config is None
+
+
+def test_load_checkpointer_config_no_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test loading when no config file exists"""
+    monkeypatch.chdir(tmp_path)
+
+    config = load_checkpointer_config()
+
+    assert config is None
+
+
+def test_get_extensions_returns_section_from_aegra_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "aegra.json").write_text(
+        json.dumps(
+            {
+                "graphs": {"agent": "./graph.py:graph"},
+                "extensions": {"my_app": {"default_graph_id": "agent"}},
+            }
+        )
+    )
+
+    extensions = get_extensions()
+
+    assert extensions == {"my_app": {"default_graph_id": "agent"}}
+
+
+def test_get_extensions_reads_langgraph_json_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "langgraph.json").write_text(json.dumps({"extensions": {"my_app": {"flag": True}}}))
+
+    extensions = get_extensions()
+
+    assert extensions == {"my_app": {"flag": True}}
+
+
+def test_get_extensions_reads_file_resolved_by_aegra_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "aegra.json").write_text(json.dumps({"extensions": {"source": "aegra.json"}}))
+    custom = tmp_path / "production.json"
+    custom.write_text(json.dumps({"extensions": {"source": "production.json"}}))
+
+    with patch.object(settings.app, "AEGRA_CONFIG", str(custom)):
+        extensions = get_extensions()
+
+    assert extensions == {"source": "production.json"}
+
+
+def test_get_extensions_prefers_aegra_json_over_langgraph_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "aegra.json").write_text(json.dumps({"extensions": {"source": "aegra.json"}}))
+    (tmp_path / "langgraph.json").write_text(json.dumps({"extensions": {"source": "langgraph.json"}}))
+
+    extensions = get_extensions()
+
+    assert extensions == {"source": "aegra.json"}
+
+
+def test_get_extensions_returns_empty_dict_when_no_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    assert get_extensions() == {}
+
+
+def test_get_extensions_returns_empty_dict_when_section_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "aegra.json").write_text(json.dumps({"graphs": {"agent": "./graph.py:graph"}}))
+
+    assert get_extensions() == {}
+
+
+@pytest.mark.parametrize("value", [["a", "b"], "my_app", 42, True])
+def test_get_extensions_returns_empty_dict_when_section_not_an_object(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: object
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "aegra.json").write_text(json.dumps({"extensions": value}))
+
+    assert get_extensions() == {}
+
+
+def test_get_extensions_returns_empty_dict_when_config_invalid_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "aegra.json").write_text("{not json")
+
+    assert get_extensions() == {}
+
+
+def test_get_extensions_does_not_interpret_contents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    contents = {"auth": {"unknown": 1}, "graphs": None, "nested": {"list": [1, {"x": None}]}}
+    (tmp_path / "aegra.json").write_text(json.dumps({"extensions": contents}))
+
+    assert get_extensions() == contents
